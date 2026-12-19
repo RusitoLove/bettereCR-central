@@ -55,6 +55,12 @@ def main():
         if slug in actuales_set and fecha >= limite.isoformat()
     }
 
+    if ARCHIVO.exists():
+        anterior = json.loads(ARCHIVO.read_text(encoding="utf-8"))
+        if anterior.get("models") == actuales and anterior.get("detected") == detectados:
+            print("Sin cambios en la lista de modelos. No se toca el archivo.")
+            return
+
     salida = {
         "updated": ahora.isoformat(),
         "models": actuales,
