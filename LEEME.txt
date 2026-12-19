@@ -1,0 +1,48 @@
+BetterECR CENTRAL — lista compartida de modelos nuevos (gratis, paso a paso)
+==============================================================================
+
+Para que la deteccion de modelos nuevos sea la misma para todo el mundo,
+sin usar Firebase. Todo gratis con un repositorio publico de GitHub.
+
+QUE HACE CADA ARCHIVO
+---------------------
+- actualizar_nuevos.py   Compara la lista de modelos de ECR con nuevos.json.
+                         Lo que aparece por primera vez se apunta con la fecha
+                         de hoy en "detected" (conserva los ultimos 180 dias).
+- nuevos.json            La lista central: "models" (todos los modelos hoy) y
+                         "detected" (slug -> fecha en que se detecto).
+- .github/workflows/actualizar.yml
+                         Tarea automatica: ejecuta el script cada hora
+                         (minuto 17) y guarda nuevos.json solo si cambio.
+
+PASOS PARA SUBIRLO (una sola vez, unos 10 minutos)
+--------------------------------------------------
+1. Crea un repositorio PUBLICO en GitHub, por ejemplo "bettereCR-central".
+2. Sube estos archivos conservando la carpeta .github/workflows
+   (en la web de GitHub: "Add file" -> "Upload files" y arrastras la carpeta).
+3. La direccion publica del archivo sera:
+       https://raw.githubusercontent.com/TU_USUARIO/bettereCR-central/main/nuevos.json
+   (sin activar nada mas: ese enlace sirve el archivo recien subido).
+4. En la pestana "Actions" del repositorio puedes probar ya la tarea con
+   "Run workflow". Si no, correra sola cada hora (minuto 17) y solo guarda
+   cambios si ECR tiene modelos nuevos.
+5. Pasa esa direccion exacta (con tu usuario) para ponerla en la extension
+   (constante CENTRAL_URL en nuevos-modelos.js) y publicar la version.
+
+QUE PASA DESPUES (sin tocar nada)
+---------------------------------
+- Cada hora, la tarea baja la lista de ECR, la compara y, si hay modelos
+  nuevos, actualiza nuevos.json con su fecha. GitHub Pages lo publica solo.
+- Cada extension lee ese archivo: al abrir el panel, con Check now y en la
+  revision diaria. Si el archivo no responde, usa directamente ECR (como hoy).
+- Coste: 0. GitHub Actions es gratis en repositorios publicos y el archivo
+  se sirve desde raw.githubusercontent.com sin coste.
+- Con 100 usuarios, cada uno descarga un solo archivo de unos 200 KB
+  cuando revisa; nada de lecturas de base de datos.
+
+NOTAS
+-----
+- La primera generacion de nuevos.json es la foto inicial: ningun modelo
+  sale como nuevo en falso.
+- Los detectados se quedan 180 dias en el archivo; despues se limpian solos.
+  Cada usuario conserva su historial local aunque se limpie el central.
