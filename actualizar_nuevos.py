@@ -1,35 +1,100 @@
 # -*- coding: utf-8 -*-
 """
-Actualiza nuevos.json comparando la lista oficial de modelos de ECR
-con la lista guardada en este repositorio.
+Actualiza los datos centrales de BetterECR desde la lista oficial de ECR.
 
-- Si no existe nuevos.json, lo crea con la lista actual y sin detectados
-  (es la foto inicial: nadie lo marca como nuevo en falso).
-- Si existe, los modelos que aparecen por primera vez se apuntan en
-  "detected" con la fecha de hoy (UTC, mismo dia para todo el mundo).
-- Los detectados se conservan 180 dias y solo mientras el modelo siga en la lista.
+1) nuevos.json: lista de modelos actuales + "detected" (slug -> fecha en que
+   aparecio por primera vez; se conservan 180 dias).
+2) conteos.json: una vez al dia (UTC) recalcula los coches subidos de cada
+   modelo desde su ficha (suma por colores o por interiores, el mismo metodo
+   del escaneo inicial). Si una ficha viene recortada en ambas listas, se
+   conserva el conteo anterior. El resto de ejecuciones del dia no lo toca.
 
-Lo ejecuta GitHub Actions cada hora (ver .github/workflows/actualizar.yml)
-y tambien se puede ejecutar a mano en local:  py actualizar_nuevos.py
+Lo ejecuta GitHub Actions cada 15 minutos (ver .github/workflows/actualizar.yml).
+Uso local opcional:  py actualizar_nuevos.py [limite]   (limite = prueba sin guardar)
 """
 import json
 import re
+import sys
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 SITEMAP = "https://exclusivecarregistry.com/sitemaps/sitemap-models.xml"
-ARCHIVO = Path(__file__).resolve().parent / "nuevos.json"
+RAIZ = "https://exclusivecarregistry.com"
+CARPETA = Path(__file__).resolve().parent
+ARCHIVO = CARPETA / "nuevos.json"
+CONTEOS_ARCHIVO = CARPETA / "conteos.json"
 RETENER_DIAS = 180
+CABECERA = {"User-Agent": "Mozilla/5.0"}
+
+
+def bajar(url):
+    peticion = urllib.request.Request(url, headers=CABECERA)
+    return urllib.request.urlopen(peticion, timeout=120).read().decode("utf-8", "replace")
 
 
 def bajar_lista():
-    peticion = urllib.request.Request(SITEMAP, headers={"User-Agent": "Mozilla/5.0"})
-    xml = urllib.request.urlopen(peticion, timeout=120).read().decode("utf-8", "replace")
+    xml = bajar(SITEMAP)
     return sorted(set(re.findall(r"/model/([^<]+)</loc>", xml)))
 
 
+def texto(html):
+    sin_scripts = re.sub(r"<script.*?</script>", " ", html, flags=re.S)
+    return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", sin_scripts))
+
+
+def suma_segmento(segmento, palabra):
+    return sum(int(m.group(1)) for m in re.finditer(r"(\d+)\s+(?:HAS|HAVE) THIS " + palabra, segmento))
+
+
+def estimar_subidos(slug):
+    try:
+        txt = texto(bajar(f"{RAIZ}/model/{slug}"))
+        m_col = re.search(r"Colours\s*\(\d+\)(.*?)Interior Specs", txt)
+        seg_colores = m_col.group(1) if m_col else ""
+        m_int = re.search(r"Interior Specs\s*\(\d+\)(.*?)Options", txt)
+        seg_interior = m_int.group(1) if m_int else ""
+        if "See more" not in seg_colores:
+            return slug, suma_segmento(seg_colores, "COLOR")
+        if "See more" not in seg_interior:
+            return slug, suma_segmento(seg_interior, "INTERIOR")
+    except Exception as e:
+        print(f"  Aviso conteo {slug}: {e}", flush=True)
+    return slug, None
+
+
+def refrescar_conteos(actuales, hoy, limite):
+    previos = {}
+    if CONTEOS_ARCHIVO.exists():
+        datos = json.loads(CONTEOS_ARCHIVO.read_text(encoding="utf-8"))
+        if not limite and datos.get("fecha") == hoy:
+            print("Conteos ya actualizados hoy. Se omite la revision diaria.")
+            return
+        previos = dict(datos.get("conteos", {}))
+
+    slugs = actuales[:limite] if limite else actuales
+    print(f"Revision diaria de conteos: {len(slugs)} modelos...", flush=True)
+    resultado = dict(previos) if limite else {}
+    with ThreadPoolExecutor(max_workers=4) as ex:
+        for slug, n in ex.map(estimar_subidos, slugs):
+            if n is not None:
+                resultado[slug] = n
+            elif slug in previos:
+                resultado[slug] = previos[slug]
+
+    if limite:
+        print(f"Prueba con limite={limite}: calculados {sum(1 for s in slugs if s in resultado)}. No se guarda nada.")
+        return
+
+    salida = {"fecha": hoy, "conteos": {s: resultado[s] for s in sorted(resultado)}}
+    CONTEOS_ARCHIVO.write_text(
+        json.dumps(salida, ensure_ascii=False, separators=(",", ":")) + "\n", encoding="utf-8")
+    print(f"Conteos guardados: {len(resultado)} modelos (fecha {hoy})")
+
+
 def main():
+    limite = int(sys.argv[1]) if len(sys.argv) > 1 else 0
     ahora = datetime.now(timezone.utc)
     hoy = ahora.date().isoformat()
     actuales = bajar_lista()
@@ -48,26 +113,29 @@ def main():
         detectados = {}
         print(f"Primera vez: foto inicial con {len(actuales)} modelos, sin detectados.")
 
-    limite = ahora.date() - timedelta(days=RETENER_DIAS)
+    limite_fecha = ahora.date() - timedelta(days=RETENER_DIAS)
     actuales_set = set(actuales)
     detectados = {
         slug: fecha for slug, fecha in detectados.items()
-        if slug in actuales_set and fecha >= limite.isoformat()
+        if slug in actuales_set and fecha >= limite_fecha.isoformat()
     }
 
     if ARCHIVO.exists():
         anterior = json.loads(ARCHIVO.read_text(encoding="utf-8"))
         if anterior.get("models") == actuales and anterior.get("detected") == detectados:
             print("Sin cambios en la lista de modelos. No se toca el archivo.")
-            return
+        else:
+            salida = {"updated": ahora.isoformat(), "models": actuales, "detected": detectados}
+            ARCHIVO.write_text(
+                json.dumps(salida, ensure_ascii=False, separators=(",", ":")) + "\n", encoding="utf-8")
+            print(f"Guardado nuevos.json: {len(actuales)} modelos, {len(detectados)} detectados recientes")
+    else:
+        salida = {"updated": ahora.isoformat(), "models": actuales, "detected": detectados}
+        ARCHIVO.write_text(
+            json.dumps(salida, ensure_ascii=False, separators=(",", ":")) + "\n", encoding="utf-8")
+        print(f"Guardado nuevos.json: {len(actuales)} modelos, {len(detectados)} detectados recientes")
 
-    salida = {
-        "updated": ahora.isoformat(),
-        "models": actuales,
-        "detected": detectados,
-    }
-    ARCHIVO.write_text(json.dumps(salida, ensure_ascii=False, separators=(",", ":")) + "\n", encoding="utf-8")
-    print(f"Guardado {ARCHIVO.name}: {len(actuales)} modelos, {len(detectados)} detectados recientes")
+    refrescar_conteos(actuales, hoy, limite)
 
 
 if __name__ == "__main__":
