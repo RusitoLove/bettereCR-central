@@ -30,7 +30,7 @@ CABECERA = {"User-Agent": "Mozilla/5.0"}
 
 
 def bajar(url):
-    peticion = urllib.request.Request(url, headers=CABECERA)
+    peticion = urllib.request.Request(url, headers=CABECERA, method="GET")
     return urllib.request.urlopen(peticion, timeout=120).read().decode("utf-8", "replace")
 
 
@@ -59,8 +59,8 @@ def estimar_subidos(slug):
             return slug, suma_segmento(seg_colores, "COLOR")
         if "See more" not in seg_interior:
             return slug, suma_segmento(seg_interior, "INTERIOR")
-    except Exception as e:
-        print(f"  Aviso conteo {slug}: {e}", flush=True)
+    except Exception:
+        pass
     return slug, None
 
 
@@ -76,12 +76,17 @@ def refrescar_conteos(actuales, hoy, limite):
     slugs = actuales[:limite] if limite else actuales
     print(f"Revision diaria de conteos: {len(slugs)} modelos...", flush=True)
     resultado = dict(previos) if limite else {}
+    fallos = 0
     with ThreadPoolExecutor(max_workers=4) as ex:
         for slug, n in ex.map(estimar_subidos, slugs):
             if n is not None:
                 resultado[slug] = n
             elif slug in previos:
                 resultado[slug] = previos[slug]
+            else:
+                fallos += 1
+    if fallos:
+        print(f"Conteos: {fallos} modelos sin dato (sin previo y ficha ilegible). Se continua sin ellos.", flush=True)
 
     if limite:
         print(f"Prueba con limite={limite}: calculados {sum(1 for s in slugs if s in resultado)}. No se guarda nada.")
